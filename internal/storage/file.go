@@ -28,6 +28,7 @@ type File struct {
 	path         string
 	urls         map[string]string
 	originalURLs map[string]string
+	deletedIDs   map[string]struct{}
 	records      []fileRecord
 	nextUUID     int
 	mu           sync.RWMutex
@@ -44,6 +45,7 @@ func NewFile(path string, logger zerolog.Logger) (*File, error) {
 		path:         path,
 		urls:         make(map[string]string),
 		originalURLs: make(map[string]string),
+		deletedIDs:   make(map[string]struct{}),
 		nextUUID:     1,
 		logger:       logger,
 	}
@@ -138,10 +140,8 @@ func (s *File) Get(_ context.Context, id string) (string, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	for _, record := range s.records {
-		if record.ShortURL == id && record.Deleted {
-			return "", false, ErrURLDeleted
-		}
+	if _, deleted := s.deletedIDs[id]; deleted {
+		return "", false, ErrURLDeleted
 	}
 	originalURL, ok := s.urls[id]
 	return originalURL, ok, nil
@@ -180,6 +180,11 @@ func (s *File) Delete(_ context.Context, ids []string, userID string) error {
 		return err
 	}
 	s.records = records
+	for _, record := range records {
+		if record.Deleted {
+			s.deletedIDs[record.ShortURL] = struct{}{}
+		}
+	}
 	return nil
 }
 
@@ -228,6 +233,9 @@ func (s *File) load() error {
 			return fmt.Errorf("storage file contains duplicate short URL %q", record.ShortURL)
 		}
 		s.urls[record.ShortURL] = record.OriginalURL
+		if record.Deleted {
+			s.deletedIDs[record.ShortURL] = struct{}{}
+		}
 		if existingID, exists := s.originalURLs[record.OriginalURL]; exists {
 			return fmt.Errorf("storage file contains duplicate original URL for IDs %q and %q", existingID, record.ShortURL)
 		}

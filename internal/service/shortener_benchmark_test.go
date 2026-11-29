@@ -18,7 +18,7 @@ func BenchmarkShortener(b *testing.B) {
 		s := NewShortener(store)
 		b.ReportAllocs()
 		b.ResetTimer()
-		for i := 0; i < b.N; i++ {
+		for b.Loop() {
 			v, ok, err := s.Get(ctx, "id")
 			if err != nil || !ok || v == "" {
 				b.Fatal("get failed")
@@ -27,9 +27,10 @@ func BenchmarkShortener(b *testing.B) {
 	})
 	b.Run("Save", func(b *testing.B) {
 		s := NewShortener(storage.NewMemory())
+		i := 0
 		b.ReportAllocs()
 		b.ResetTimer()
-		for i := 0; i < b.N; i++ {
+		for b.Loop() {
 			if i%1000 == 0 {
 				b.StopTimer()
 				s = NewShortener(storage.NewMemory())
@@ -39,6 +40,7 @@ func BenchmarkShortener(b *testing.B) {
 			if err != nil || id == "" {
 				b.Fatal(err)
 			}
+			i++
 		}
 	})
 	for _, size := range []int{1, 100, 1000} {
@@ -49,7 +51,7 @@ func BenchmarkShortener(b *testing.B) {
 			}
 			b.ReportAllocs()
 			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
+			for b.Loop() {
 				b.StopTimer()
 				s := NewShortener(storage.NewMemory())
 				b.StartTimer()

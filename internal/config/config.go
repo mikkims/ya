@@ -18,6 +18,8 @@ const (
 
 // Config содержит параметры приложения.
 type Config struct {
+	// JWTSecret ключ подписи пользовательских токенов.
+	JWTSecret string
 	// AuditFile путь к файлу аудита.
 	AuditFile string
 	// AuditURL адрес HTTP-получателя аудита.
@@ -53,6 +55,7 @@ func Load() *Config {
 	flag.Parse()
 	cfg.AuditFile = getEnv("AUDIT_FILE", cfg.AuditFile)
 	cfg.AuditURL = getEnv("AUDIT_URL", cfg.AuditURL)
+	cfg.JWTSecret = os.Getenv("JWT_SECRET")
 
 	cfg.ServerAddress = getEnv("SERVER_ADDRESS", cfg.ServerAddress)
 	cfg.BaseURL = getEnv("BASE_URL", cfg.BaseURL)

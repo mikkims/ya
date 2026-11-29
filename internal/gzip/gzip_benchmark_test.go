@@ -19,7 +19,7 @@ func BenchmarkJSON(b *testing.B) {
 	req.Header.Set("Accept-Encoding", "gzip")
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
 		if w.Code != http.StatusOK || !strings.EqualFold(w.Header().Get("Content-Encoding"), "gzip") {

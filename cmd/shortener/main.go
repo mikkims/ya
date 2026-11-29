@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -28,18 +29,31 @@ import (
 func main() {
 	cfg := config.Load()
 	appLogger := zerolog.New(os.Stdout).With().Timestamp().Logger()
-	publisher, auditFile, err := buildAudit(cfg)
+	key, err := jwtKey(cfg.JWTSecret)
+	if err != nil {
+		appLogger.Error().Err(err).Msg("invalid JWT configuration")
+		return
+	}
+	if cfg.JWTSecret == "" {
+		appLogger.Warn().Msg("temporary JWT key generated; cookies will not survive restart")
+	}
+	publisher, auditFile, err := buildAudit(cfg, appLogger)
 	if err != nil {
 		appLogger.Error().Msg("failed to initialize audit")
 		return
 	}
-	if auditFile != nil {
-		defer func() {
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := publisher.Close(ctx); err != nil {
+			appLogger.Error().Err(err).Msg("audit shutdown incomplete")
+		}
+		if auditFile != nil {
 			if err := auditFile.Close(); err != nil {
 				appLogger.Error().Msg("failed to close audit file")
 			}
-		}()
-	}
+		}
+	}()
 	appContext, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	startupContext, cancelStartup := context.WithTimeout(appContext, 10*time.Second)
@@ -65,12 +79,13 @@ func main() {
 	if database != nil {
 		pinger = database
 	}
-	router := handler.NewRouterWithAudit(cfg.BaseURL, shortenerService, pinger, publisher)
+	router := handler.NewRouterWithAudit(key, cfg.BaseURL, shortenerService, pinger, publisher)
 	compressedRouter := appgzip.MiddlewareGzip(appLogger)(router)
 
+	trackedRouter, waitRequests := trackRequests(logger.Middleware(appLogger)(compressedRouter))
 	server := &http.Server{
 		Addr:    cfg.ServerAddress,
-		Handler: logger.Middleware(appLogger)(compressedRouter),
+		Handler: trackedRouter,
 	}
 	group, groupContext := errgroup.WithContext(appContext)
 	group.Go(func() error {
@@ -87,14 +102,28 @@ func main() {
 		<-groupContext.Done()
 		shutdownContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return server.Shutdown(shutdownContext)
+		return shutdownHTTP(shutdownContext, server, waitRequests)
 	})
 	if err := group.Wait(); err != nil {
 		appLogger.Error().Err(err).Msg("server stopped with error")
 	}
 }
 
-func buildAudit(cfg *config.Config) (*audit.Publisher, *audit.File, error) {
+func jwtKey(secret string) ([]byte, error) {
+	if secret != "" {
+		if len(secret) < 32 {
+			return nil, errors.New("JWT_SECRET must contain at least 32 bytes")
+		}
+		return []byte(secret), nil
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, fmt.Errorf("generate JWT key: %w", err)
+	}
+	return key, nil
+}
+
+func buildAudit(cfg *config.Config, appLogger zerolog.Logger) (*audit.Publisher, *audit.File, error) {
 	var observers []audit.Observer
 	var file *audit.File
 	if cfg.AuditFile != "" {
@@ -115,7 +144,7 @@ func buildAudit(cfg *config.Config) (*audit.Publisher, *audit.File, error) {
 		}
 		observers = append(observers, receiver)
 	}
-	return audit.NewPublisher(observers...), file, nil
+	return audit.NewPublisher(appLogger, observers...), file, nil
 }
 
 func buildStorage(ctx context.Context, cfg *config.Config, appLogger zerolog.Logger) (service.URLStorage, *sql.DB, error) {

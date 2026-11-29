@@ -6,13 +6,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/rs/zerolog"
 )
 
 type closeErrorBody struct{ io.Reader }
@@ -52,7 +58,11 @@ func (o *testObserver) Observe(_ context.Context, e Event) error {
 func TestPublisherContinues(t *testing.T) {
 	a, b := &testObserver{fail: true}, &testObserver{}
 	e := Event{Timestamp: 42, Action: "shorten", UserID: "user", URL: "https://example.test"}
-	NewPublisher(a, b).Publish(context.Background(), e)
+	p := NewPublisher(zerolog.Nop(), a, b)
+	p.Publish(context.Background(), e)
+	if err := p.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if len(a.events) != 1 || len(b.events) != 1 || b.events[0] != e {
 		t.Fatal("event was not delivered to both observers")
 	}
@@ -136,5 +146,204 @@ func TestHTTP(t *testing.T) {
 		if _, err := NewHTTP(u); err == nil {
 			t.Errorf("accepted %q", u)
 		}
+	}
+}
+
+type gatedObserver struct {
+	name    string
+	started chan struct{}
+	release chan struct{}
+	events  chan Event
+}
+
+func (o *gatedObserver) Name() string { return o.name }
+func (o *gatedObserver) Observe(ctx context.Context, e Event) error {
+	if o.started != nil {
+		select {
+		case o.started <- struct{}{}:
+		default:
+		}
+	}
+	if o.release != nil {
+		select {
+		case <-o.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	o.events <- e
+	return nil
+}
+
+func TestPublisherIsolationOverflowAndClose(t *testing.T) {
+	slow := &gatedObserver{name: "slow", started: make(chan struct{}, 1), release: make(chan struct{}), events: make(chan Event, 101)}
+	fast := &gatedObserver{name: "fast", events: make(chan Event, 102)}
+	p := NewPublisher(zerolog.Nop(), slow, fast)
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	p.Publish(canceled, Event{Timestamp: 1})
+	<-slow.started
+	select {
+	case e := <-fast.events:
+		if e.Timestamp != 1 {
+			t.Fatal(e)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("fast receiver blocked")
+	}
+	for i := 0; i < 101; i++ {
+		p.Publish(context.Background(), Event{Timestamp: int64(i + 2)})
+	}
+	close(slow.release)
+	if err := p.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	p.Publish(context.Background(), Event{})
+	if len(slow.events) != 101 {
+		t.Fatalf("got %d events", len(slow.events))
+	}
+	for i := 0; i < 101; i++ {
+		if e := <-slow.events; e.Timestamp != int64(i+1) {
+			t.Fatalf("out of order: %d", e.Timestamp)
+		}
+	}
+}
+
+func TestPublisherCancellationAndConcurrentClose(t *testing.T) {
+	slow := &gatedObserver{name: "slow", started: make(chan struct{}, 1), release: make(chan struct{}), events: make(chan Event, 1)}
+	p := NewPublisher(zerolog.Nop(), slow)
+	p.Publish(context.Background(), Event{})
+	<-slow.started
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Add(1)
+		go func() { defer wg.Done(); p.Publish(context.Background(), Event{}) }()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := p.Close(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("close: %v", err)
+	}
+	wg.Wait()
+	if err := p.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var nilPublisher *Publisher
+	nilPublisher.Publish(context.Background(), Event{})
+	if err := nilPublisher.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHTTPRetries(t *testing.T) {
+	var bodies [][]byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		bodies = append(bodies, body)
+		if len(bodies) < 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	receiver, err := NewHTTP(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := receiver.Observe(context.Background(), Event{Action: "follow"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(bodies) != 3 || !bytes.Equal(bodies[0], bodies[1]) || !bytes.Equal(bodies[1], bodies[2]) {
+		t.Fatalf("unexpected attempts: %d", len(bodies))
+	}
+}
+
+func TestHTTPStatusAndCancellation(t *testing.T) {
+	for _, tc := range []struct{ status, calls int }{{400, 1}, {408, 3}, {429, 3}, {500, 3}, {503, 3}, {302, 1}, {600, 1}} {
+		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; w.WriteHeader(tc.status) }))
+			defer server.Close()
+			receiver, err := NewHTTP(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := receiver.Observe(context.Background(), Event{}); err == nil {
+				t.Fatal("status accepted")
+			}
+			if calls != tc.calls {
+				t.Fatalf("calls = %d", calls)
+			}
+		})
+	}
+	started := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { started <- struct{}{}; w.WriteHeader(503) }))
+	defer server.Close()
+	receiver, err := NewHTTP(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- receiver.Observe(ctx, Event{}) }()
+	<-started
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation: %v", err)
+	}
+}
+
+type failingTransport struct {
+	calls int
+	err   error
+}
+
+func (f *failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	f.calls++
+	return nil, f.err
+}
+func TestHTTPTransportErrorIsSafe(t *testing.T) {
+	receiver, err := NewHTTP("http://example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &failingTransport{err: errors.New("sensitive userinfo and query")}
+	receiver.client.Transport = transport
+	err = receiver.Observe(context.Background(), Event{})
+	if err == nil || strings.Contains(err.Error(), "sensitive") || strings.Contains(err.Error(), "example.test") || transport.calls != 3 {
+		t.Fatalf("unsafe error or retries: %v, %d", err, transport.calls)
+	}
+	transport.err = syscall.ECONNREFUSED
+	if err := receiver.Observe(context.Background(), Event{}); !errors.Is(err, syscall.ECONNREFUSED) {
+		t.Fatalf("lost transport cause: %v", err)
+	}
+}
+func TestHTTPAttemptTimeout(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer func() { close(release); server.Close() }()
+	receiver, err := NewHTTP(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	if err := receiver.Observe(context.Background(), Event{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected deadline: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 4*time.Second {
+		t.Fatalf("exceeded delivery budget: %v", elapsed)
 	}
 }

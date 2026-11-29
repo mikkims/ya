@@ -16,7 +16,7 @@ const (
 func (h *handler) authenticate(c *gin.Context) {
 	cookie, err := c.Request.Cookie(userCookieName)
 	if err == nil {
-		if id, ok := appauth.UserIDFromToken(cookie.Value); ok {
+		if id, ok := appauth.UserIDFromToken(h.tokenKey, cookie.Value); ok {
 			c.Request = c.Request.WithContext(appauth.WithUserID(c.Request.Context(), id))
 			c.Next()
 			return
@@ -29,7 +29,7 @@ func (h *handler) authenticate(c *gin.Context) {
 		c.Abort()
 		return
 	}
-	token, err := appauth.NewToken(id)
+	token, err := appauth.NewToken(h.tokenKey, id)
 	if err != nil {
 		internalServerError(c)
 		c.Abort()

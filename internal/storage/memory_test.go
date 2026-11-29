@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -90,4 +91,31 @@ func TestMemoryDeleteChecksOwner(t *testing.T) {
 	if _, _, err := store.Get(context.Background(), "short-id"); !errors.Is(err, ErrURLDeleted) {
 		t.Fatalf("Get() error = %v, want %v", err, ErrURLDeleted)
 	}
+}
+
+func TestMemoryConcurrentReadWrite(t *testing.T) {
+	s := NewMemory()
+	ctx := auth.WithUserID(context.Background(), "owner")
+	var wg sync.WaitGroup
+	for n := range 8 {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			for i := range 100 {
+				id := fmt.Sprintf("%d-%d", n, i)
+				if err := s.Save(ctx, id, "https://example.test/"+id); err != nil {
+					t.Error(err)
+				}
+				if _, err := s.SaveBatch(ctx, []URL{{ID: "batch-" + id, OriginalURL: "https://example.test/batch/" + id, UserID: "owner"}}); err != nil {
+					t.Error(err)
+				}
+				_, _, _ = s.Get(ctx, id)
+				_, _ = s.GetByUser(ctx, "owner")
+				if err := s.Delete(ctx, []string{id}, "owner"); err != nil {
+					t.Error(err)
+				}
+			}
+		}(n)
+	}
+	wg.Wait()
 }

@@ -30,11 +30,11 @@ func benchmarkRouter(b *testing.B) (http.Handler, *http.Cookie) {
 			}
 		}
 	}
-	token, err := auth.NewToken("user-0")
+	token, err := auth.NewToken([]byte("0123456789abcdef0123456789abcdef"), "user-0")
 	if err != nil {
 		b.Fatal(err)
 	}
-	return appgzip.MiddlewareGzip(zerolog.Nop())(NewRouter("http://localhost:8080", service.NewShortener(store))), &http.Cookie{Name: userCookieName, Value: token}
+	return appgzip.MiddlewareGzip(zerolog.Nop())(NewRouter([]byte("0123456789abcdef0123456789abcdef"), "http://localhost:8080", service.NewShortener(store))), &http.Cookie{Name: userCookieName, Value: token}
 }
 
 func BenchmarkRouterUserURLsGzip(b *testing.B) {
@@ -63,7 +63,7 @@ func BenchmarkRouterUserURLsGzip(b *testing.B) {
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		response := httptest.NewRecorder()
 		router.ServeHTTP(response, request)
 		if response.Code != http.StatusOK {
@@ -84,7 +84,7 @@ func BenchmarkRouter(b *testing.B) {
 			router, cookie := benchmarkRouter(b)
 			b.ReportAllocs()
 			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
+			for b.Loop() {
 				req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 				req.AddCookie(cookie)
 				if tc.body != "" {
@@ -103,9 +103,10 @@ func BenchmarkRouter(b *testing.B) {
 
 func BenchmarkRouterPost(b *testing.B) {
 	router, cookie := benchmarkRouter(b)
+	i := 0
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		if i > 0 && i%1000 == 0 {
 			b.StopTimer()
 			router, cookie = benchmarkRouter(b)
@@ -120,5 +121,6 @@ func BenchmarkRouterPost(b *testing.B) {
 		if resp.Code != http.StatusCreated {
 			b.Fatal(resp.Code)
 		}
+		i++
 	}
 }

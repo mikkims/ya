@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/mikkims/ya/internal/auth"
 	"github.com/rs/zerolog"
 )
 
@@ -143,5 +144,49 @@ func TestNewFileRejectsDuplicateUUID(t *testing.T) {
 	}
 	if _, err := NewFile(path, zerolog.Nop()); err == nil {
 		t.Fatal("NewFile() error = nil, want an error")
+	}
+}
+
+func TestFileDeletedIndex(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "urls.json")
+	s, err := NewFile(path, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := auth.WithUserID(context.Background(), "owner")
+	if err := s.Save(ctx, "id", "https://example.test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(ctx, []string{"id", "missing"}, "other"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.Get(ctx, "id"); err != nil || !ok {
+		t.Fatal("other user deleted URL", err)
+	}
+	originalPath := s.path
+	s.path = filepath.Join(path, "child")
+	if err := s.Delete(ctx, []string{"id"}, "owner"); err == nil {
+		t.Fatal("expected persist failure")
+	}
+	s.path = originalPath
+	if _, ok, err := s.Get(ctx, "id"); err != nil || !ok {
+		t.Fatal("failed persist changed index", err)
+	}
+	for range 2 {
+		if err := s.Delete(ctx, []string{"id", "missing"}, "owner"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restored, err := NewFile(path, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, store := range []*File{s, restored} {
+		if _, _, err := store.Get(ctx, "id"); !errors.Is(err, ErrURLDeleted) {
+			t.Fatal("deleted ID not indexed", err)
+		}
+		if _, ok, err := store.Get(ctx, "missing"); err != nil || ok {
+			t.Fatal("missing ID", err)
+		}
 	}
 }

@@ -49,7 +49,7 @@ type URL struct {
 type Memory struct {
 	urls         map[string]URL
 	originalURLs map[string]string
-	mu           sync.Mutex
+	mu           sync.RWMutex
 }
 
 // NewMemory создаёт пустое хранилище в памяти.
@@ -114,8 +114,8 @@ func (s *Memory) SaveBatch(_ context.Context, urls []URL) ([]URL, error) {
 
 // Get ищет URL по идентификатору и возвращает результат, признак наличия и ошибку.
 func (s *Memory) Get(_ context.Context, id string) (string, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 
 	storedURL, ok := s.urls[id]
 	if ok && storedURL.Deleted {
@@ -126,8 +126,8 @@ func (s *Memory) Get(_ context.Context, id string) (string, bool, error) {
 
 // GetByUser возвращает неудалённые URL пользователя или ошибку.
 func (s *Memory) GetByUser(_ context.Context, userID string) ([]URL, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 
 	urls := make([]URL, 0)
 	for _, storedURL := range s.urls {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"path/filepath"
 	"testing"
@@ -55,9 +56,14 @@ func TestBuildAudit(t *testing.T) {
 			if tt.file != "" {
 				path = filepath.Join(t.TempDir(), tt.file)
 			}
-			publisher, file, err := buildAudit(&config.Config{AuditFile: path, AuditURL: tt.url})
+			publisher, file, err := buildAudit(&config.Config{AuditFile: path, AuditURL: tt.url}, zerolog.Nop())
 			if (err != nil) != tt.wantErr || (file != nil) != tt.wantFile {
 				t.Fatalf("publisher=%v file=%v err=%v", publisher, file, err)
+			}
+			if publisher != nil {
+				if err := publisher.Close(context.Background()); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if file != nil {
 				if err := file.Close(); err != nil {
@@ -65,5 +71,24 @@ func TestBuildAudit(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestJWTKey(t *testing.T) {
+	if _, err := jwtKey("short"); err == nil {
+		t.Fatal("short key accepted")
+	}
+	configured := "0123456789abcdef0123456789abcdef"
+	key, err := jwtKey(configured)
+	if err != nil || string(key) != configured {
+		t.Fatal("configured key", err)
+	}
+	a, err := jwtKey("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := jwtKey("")
+	if err != nil || len(a) != 32 || len(b) != 32 || bytes.Equal(a, b) {
+		t.Fatal("temporary keys", err)
 	}
 }

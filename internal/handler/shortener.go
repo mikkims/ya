@@ -40,6 +40,7 @@ type Pinger interface {
 }
 
 type handler struct {
+	tokenKey []byte
 	audit    *audit.Publisher
 	baseURL  string
 	service  URLShortener
@@ -47,7 +48,7 @@ type handler struct {
 }
 
 // NewRouter создаёт маршрутизатор сокращения URL без проверки подключения к БД и аудита.
-// Переданный service может использовать любое хранилище.
+// Переданный service может использовать любое хранилище; key задаёт ключ подписи cookie.
 //
 // Маршруты:
 //   - POST / принимает исходный URL текстом и возвращает короткий URL (201 или 409).
@@ -59,21 +60,22 @@ type handler struct {
 //   - GET /ping проверяет Pinger; без переданного Pinger возвращает 500.
 //
 // Для проверки БД и аудита используются NewRouterWithDatabase и NewRouterWithAudit.
-func NewRouter(baseURL string, service URLShortener) http.Handler {
-	return NewRouterWithDatabase(baseURL, service, nil)
+func NewRouter(key []byte, baseURL string, service URLShortener) http.Handler {
+	return NewRouterWithDatabase(key, baseURL, service, nil)
 }
 
 // NewRouterWithDatabase создаёт маршрутизатор с Pinger для GET /ping без аудита.
-// При nil Pinger или ошибке проверки GET /ping возвращает 500, иначе — 200.
-func NewRouterWithDatabase(baseURL string, service URLShortener, database Pinger) http.Handler {
-	return NewRouterWithAudit(baseURL, service, database, nil)
+// При nil Pinger или ошибке проверки GET /ping возвращает 500, иначе — 200; key задаёт ключ cookie.
+func NewRouterWithDatabase(key []byte, baseURL string, service URLShortener, database Pinger) http.Handler {
+	return NewRouterWithAudit(key, baseURL, service, database, nil)
 }
 
 // NewRouterWithAudit создаёт маршрутизатор с необязательными Pinger и издателем аудита.
-// nil publisher отключает аудит; nil database приводит к ответу 500 на GET /ping.
+// nil publisher отключает аудит; nil database приводит к ответу 500 на GET /ping; key задаёт ключ cookie.
 // События аудита публикуются после создания URL с кодом 201 и перехода с кодом 307.
-func NewRouterWithAudit(baseURL string, service URLShortener, database Pinger, publisher *audit.Publisher) http.Handler {
+func NewRouterWithAudit(key []byte, baseURL string, service URLShortener, database Pinger, publisher *audit.Publisher) http.Handler {
 	h := &handler{
+		tokenKey: append([]byte(nil), key...),
 		audit:    publisher,
 		baseURL:  baseURL,
 		service:  service,

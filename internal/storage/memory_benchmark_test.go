@@ -21,7 +21,7 @@ func BenchmarkMemory(b *testing.B) {
 			}
 			b.Run("Get", func(b *testing.B) {
 				b.ReportAllocs()
-				for i := 0; i < b.N; i++ {
+				for b.Loop() {
 					v, ok, err := store.Get(ctx, "0")
 					if err != nil || !ok || v == "" {
 						b.Fatal("get failed")
@@ -30,7 +30,7 @@ func BenchmarkMemory(b *testing.B) {
 			})
 			b.Run("GetByUser", func(b *testing.B) {
 				b.ReportAllocs()
-				for i := 0; i < b.N; i++ {
+				for b.Loop() {
 					v, err := store.GetByUser(ctx, "user")
 					if err != nil || len(v) != size {
 						b.Fatal("list failed")
@@ -38,8 +38,9 @@ func BenchmarkMemory(b *testing.B) {
 				}
 			})
 			b.Run("Save", func(b *testing.B) {
+				i := 0
 				b.ReportAllocs()
-				for i := 0; i < b.N; i++ {
+				for b.Loop() {
 					if i%1000 == 0 {
 						b.StopTimer()
 						store = NewMemory()
@@ -49,6 +50,7 @@ func BenchmarkMemory(b *testing.B) {
 					if err := store.Save(ctx, key, "https://example.com/"+key); err != nil {
 						b.Fatal(err)
 					}
+					i++
 				}
 			})
 		})

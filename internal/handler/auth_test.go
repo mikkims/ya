@@ -16,7 +16,7 @@ import (
 )
 
 func TestUserURLs(t *testing.T) {
-	router := NewRouter("http://localhost:8080", service.NewShortener(storage.NewMemory()))
+	router := NewRouter([]byte("0123456789abcdef0123456789abcdef"), "http://localhost:8080", service.NewShortener(storage.NewMemory()))
 
 	createRequest := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("https://example.com"))
 	createResponse := httptest.NewRecorder()
@@ -46,7 +46,7 @@ func TestUserURLs(t *testing.T) {
 }
 
 func TestUserURLsEmpty(t *testing.T) {
-	router := NewRouter("http://localhost:8080", service.NewShortener(storage.NewMemory()))
+	router := NewRouter([]byte("0123456789abcdef0123456789abcdef"), "http://localhost:8080", service.NewShortener(storage.NewMemory()))
 	request := httptest.NewRequest(http.MethodGet, "/api/user/urls", nil)
 	response := httptest.NewRecorder()
 
@@ -61,9 +61,9 @@ func TestUserURLsEmpty(t *testing.T) {
 }
 
 func TestUserURLsRejectsCookieWithoutUserID(t *testing.T) {
-	router := NewRouter("http://localhost:8080", service.NewShortener(storage.NewMemory()))
+	router := NewRouter([]byte("0123456789abcdef0123456789abcdef"), "http://localhost:8080", service.NewShortener(storage.NewMemory()))
 	request := httptest.NewRequest(http.MethodGet, "/api/user/urls", nil)
-	token, err := appauth.NewToken("")
+	token, err := appauth.NewToken([]byte("0123456789abcdef0123456789abcdef"), "")
 	if err != nil {
 		t.Fatalf("create token: %v", err)
 	}
@@ -78,7 +78,7 @@ func TestUserURLsRejectsCookieWithoutUserID(t *testing.T) {
 }
 
 func TestInvalidCookieIsReplaced(t *testing.T) {
-	router := NewRouter("http://localhost:8080", service.NewShortener(storage.NewMemory()))
+	router := NewRouter([]byte("0123456789abcdef0123456789abcdef"), "http://localhost:8080", service.NewShortener(storage.NewMemory()))
 	request := httptest.NewRequest(http.MethodGet, "/api/user/urls", nil)
 	request.AddCookie(&http.Cookie{Name: userCookieName, Value: "invalid"})
 	response := httptest.NewRecorder()
@@ -105,7 +105,7 @@ func TestDeleteUserURLs(t *testing.T) {
 			t.Errorf("delete worker: %v", err)
 		}
 	})
-	router := NewRouter("http://localhost:8080", shortener)
+	router := NewRouter([]byte("0123456789abcdef0123456789abcdef"), "http://localhost:8080", shortener)
 	createRequest := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("https://example.com"))
 	createResponse := httptest.NewRecorder()
 	router.ServeHTTP(createResponse, createRequest)

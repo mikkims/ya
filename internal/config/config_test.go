@@ -117,3 +117,14 @@ func TestAuditSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestJWTSecretEnvironment(t *testing.T) {
+	oldFlags, oldArgs := flag.CommandLine, os.Args
+	defer func() { flag.CommandLine, os.Args = oldFlags, oldArgs }()
+	flag.CommandLine = flag.NewFlagSet("test", flag.ContinueOnError)
+	os.Args = []string{"shortener"}
+	t.Setenv("JWT_SECRET", "synthetic-key-for-configuration-test")
+	if got := Load().JWTSecret; got != "synthetic-key-for-configuration-test" {
+		t.Fatal("JWT_SECRET not loaded")
+	}
+}

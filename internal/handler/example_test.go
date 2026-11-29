@@ -22,7 +22,7 @@ func exampleRouter() (http.Handler, *storage.Memory, *service.Shortener, func())
 	gin.SetMode(gin.ReleaseMode)
 	memory := storage.NewMemory()
 	shortener := service.NewShortener(memory)
-	return handler.NewRouter("http://short.test", shortener), memory, shortener, func() { gin.SetMode(old) }
+	return handler.NewRouter([]byte("0123456789abcdef0123456789abcdef"), "http://short.test", shortener), memory, shortener, func() { gin.SetMode(old) }
 }
 func exampleRequest(router http.Handler, method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -41,7 +41,7 @@ func exampleRequest(router http.Handler, method, path, body string, cookie *http
 	return rec
 }
 func exampleCookie() *http.Cookie {
-	token, err := auth.NewToken("example-user")
+	token, err := auth.NewToken([]byte("0123456789abcdef0123456789abcdef"), "example-user")
 	if err != nil {
 		panic(err)
 	}
@@ -149,7 +149,7 @@ func ExampleNewRouterWithDatabase_ping() {
 	old := gin.Mode()
 	gin.SetMode(gin.ReleaseMode)
 	defer gin.SetMode(old)
-	router := handler.NewRouterWithDatabase("http://short.test", service.NewShortener(storage.NewMemory()), examplePinger{})
+	router := handler.NewRouterWithDatabase([]byte("0123456789abcdef0123456789abcdef"), "http://short.test", service.NewShortener(storage.NewMemory()), examplePinger{})
 	rec := exampleRequest(router, http.MethodGet, "/ping", "", nil)
 	fmt.Println(rec.Code)
 	// Output: 200

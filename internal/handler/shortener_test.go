@@ -45,7 +45,7 @@ func (s *shortenerStub) Save(_ context.Context, _ string) (string, error) {
 
 func TestCreateShortURLConflict(t *testing.T) {
 	shortener := &shortenerStub{saveID: "existing-id", saveErr: service.ErrOriginalURLExists}
-	router := NewRouter("http://localhost:8080", shortener)
+	router := NewRouter([]byte("0123456789abcdef0123456789abcdef"), "http://localhost:8080", shortener)
 
 	tests := []struct {
 		name        string
@@ -108,9 +108,9 @@ func TestPingDatabase(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			router := NewRouter("http://localhost:8080", service.NewShortener(storage.NewMemory()))
+			router := NewRouter([]byte("0123456789abcdef0123456789abcdef"), "http://localhost:8080", service.NewShortener(storage.NewMemory()))
 			if tt.pinger != nil {
-				router = NewRouterWithDatabase("http://localhost:8080", service.NewShortener(storage.NewMemory()), tt.pinger)
+				router = NewRouterWithDatabase([]byte("0123456789abcdef0123456789abcdef"), "http://localhost:8080", service.NewShortener(storage.NewMemory()), tt.pinger)
 			}
 			request := httptest.NewRequest(http.MethodGet, "/ping", nil)
 			response := httptest.NewRecorder()
@@ -132,7 +132,7 @@ func TestPingDatabase(t *testing.T) {
 
 func TestCreateShortURL(t *testing.T) {
 	const baseURL = "http://localhost:8080/"
-	router := NewRouter(baseURL, service.NewShortener(storage.NewMemory()))
+	router := NewRouter([]byte("0123456789abcdef0123456789abcdef"), baseURL, service.NewShortener(storage.NewMemory()))
 
 	tests := []struct {
 		name       string
@@ -189,7 +189,7 @@ func TestCreateShortURL(t *testing.T) {
 
 func TestCreateShortURLJSON(t *testing.T) {
 	const baseURL = "http://localhost:8080/"
-	router := NewRouter(baseURL, service.NewShortener(storage.NewMemory()))
+	router := NewRouter([]byte("0123456789abcdef0123456789abcdef"), baseURL, service.NewShortener(storage.NewMemory()))
 
 	tests := []struct {
 		name       string
@@ -248,7 +248,7 @@ func TestCreateShortURLJSON(t *testing.T) {
 
 func TestCreateShortURLBatch(t *testing.T) {
 	shortener := &shortenerStub{batchIDs: []string{"first-id", "second-id"}}
-	router := NewRouter("http://localhost:8080", shortener)
+	router := NewRouter([]byte("0123456789abcdef0123456789abcdef"), "http://localhost:8080", shortener)
 	request := httptest.NewRequest(http.MethodPost, "/api/shorten/batch", strings.NewReader(`[
         {"correlation_id":"first","original_url":"https://first.example"},
         {"correlation_id":"second","original_url":"https://second.example"}
@@ -284,7 +284,7 @@ func TestCreateShortURLBatchRejectsInvalidRequest(t *testing.T) {
 	for _, body := range []string{"[]", `[{"correlation_id":"first","original_url":""}]`, `[{`} {
 		t.Run(body, func(t *testing.T) {
 			shortener := &shortenerStub{}
-			router := NewRouter("http://localhost:8080", shortener)
+			router := NewRouter([]byte("0123456789abcdef0123456789abcdef"), "http://localhost:8080", shortener)
 			request := httptest.NewRequest(http.MethodPost, "/api/shorten/batch", strings.NewReader(body))
 			request.Header.Set("Content-Type", "application/json")
 			response := httptest.NewRecorder()
@@ -303,7 +303,7 @@ func TestCreateShortURLBatchRejectsInvalidRequest(t *testing.T) {
 
 func TestCreateShortURLBatchStorageError(t *testing.T) {
 	shortener := &shortenerStub{batchErr: errors.New("storage unavailable")}
-	router := NewRouter("http://localhost:8080", shortener)
+	router := NewRouter([]byte("0123456789abcdef0123456789abcdef"), "http://localhost:8080", shortener)
 	request := httptest.NewRequest(http.MethodPost, "/api/shorten/batch", strings.NewReader(`[{"original_url":"https://example.com"}]`))
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
@@ -317,7 +317,7 @@ func TestCreateShortURLBatchStorageError(t *testing.T) {
 
 func TestCreateShortURLBatchGzip(t *testing.T) {
 	shortener := &shortenerStub{batchIDs: []string{"short-id"}}
-	router := appgzip.MiddlewareGzip(zerolog.Nop())(NewRouter("http://localhost:8080", shortener))
+	router := appgzip.MiddlewareGzip(zerolog.Nop())(NewRouter([]byte("0123456789abcdef0123456789abcdef"), "http://localhost:8080", shortener))
 	var compressed bytes.Buffer
 	writer := gzip.NewWriter(&compressed)
 	if _, err := writer.Write([]byte(`[{"correlation_id":"one","original_url":"https://example.com"}]`)); err != nil {
@@ -353,7 +353,7 @@ func TestCreateShortURLBatchGzip(t *testing.T) {
 
 func TestGetOriginalURL(t *testing.T) {
 	const originalURL = "https://practicum.yandex.ru/"
-	router := NewRouter("http://localhost:8080", service.NewShortener(storage.NewMemory()))
+	router := NewRouter([]byte("0123456789abcdef0123456789abcdef"), "http://localhost:8080", service.NewShortener(storage.NewMemory()))
 
 	createRequest := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(originalURL))
 	createResponse := httptest.NewRecorder()
@@ -415,7 +415,7 @@ func TestGetOriginalURL(t *testing.T) {
 }
 
 func TestGetOriginalURLStorageError(t *testing.T) {
-	router := NewRouter("http://localhost:8080", &shortenerStub{getErr: errors.New("storage unavailable")})
+	router := NewRouter([]byte("0123456789abcdef0123456789abcdef"), "http://localhost:8080", &shortenerStub{getErr: errors.New("storage unavailable")})
 	request := httptest.NewRequest(http.MethodGet, "/known", nil)
 	response := httptest.NewRecorder()
 
