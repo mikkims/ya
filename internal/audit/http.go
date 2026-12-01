@@ -9,11 +9,15 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"syscall"
 	"time"
 )
 
 const httpAttemptTimeout = time.Second
+
+type transportError struct{ err error }
+
+func (e transportError) Error() string { return "audit HTTP transport failure" }
+func (e transportError) Unwrap() error { return e.err }
 
 // HTTP отправляет события аудита по HTTP.
 type HTTP struct {
@@ -62,19 +66,7 @@ func (h *HTTP) Observe(ctx context.Context, event Event) error {
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := h.client.Do(req)
 		if err != nil {
-			if errors.Is(err, context.Canceled) {
-				result = context.Canceled
-			} else if errors.Is(err, context.DeadlineExceeded) {
-				result = context.DeadlineExceeded
-			} else if errors.Is(err, syscall.ECONNREFUSED) {
-				result = fmt.Errorf("audit HTTP transport: %w", syscall.ECONNREFUSED)
-			} else if errors.Is(err, syscall.ECONNRESET) {
-				result = fmt.Errorf("audit HTTP transport: %w", syscall.ECONNRESET)
-			} else if errors.Is(err, io.EOF) {
-				result = fmt.Errorf("audit HTTP transport: %w", io.EOF)
-			} else {
-				result = errors.New("audit HTTP transport failure")
-			}
+			result = err
 			stop()
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -82,18 +74,18 @@ func (h *HTTP) Observe(ctx context.Context, event Event) error {
 			continue
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		closeErr := resp.Body.Close()
+		_ = resp.Body.Close()
 		stop()
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			if closeErr != nil {
-				return errors.New("audit HTTP response close failed")
-			}
 			return nil
 		}
 		result = fmt.Errorf("audit HTTP status %d", resp.StatusCode)
 		if resp.StatusCode != 408 && resp.StatusCode != 429 && (resp.StatusCode < 500 || resp.StatusCode >= 600) {
 			return result
 		}
+	}
+	if _, ok := result.(*url.Error); ok {
+		return transportError{err: result}
 	}
 	return result
 }

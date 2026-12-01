@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,24 +22,36 @@ import (
 	"github.com/rs/zerolog"
 )
 
-type closeErrorBody struct{ io.Reader }
+type closeErrorBody struct {
+	io.Reader
+	closes *int
+}
 
-func (closeErrorBody) Close() error { return errors.New("close failed") }
+func (b closeErrorBody) Close() error { *b.closes++; return errors.New("close failed") }
 
-type responseTransport struct{}
+type responseTransport struct{ status, calls, closes int }
 
-func (responseTransport) RoundTrip(*http.Request) (*http.Response, error) {
-	return &http.Response{StatusCode: http.StatusOK, Body: closeErrorBody{Reader: bytes.NewReader(nil)}, Header: make(http.Header)}, nil
+func (r *responseTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	r.calls++
+	return &http.Response{StatusCode: r.status, Body: closeErrorBody{Reader: bytes.NewReader(nil), closes: &r.closes}, Header: make(http.Header)}, nil
 }
 
 func TestHTTPCloseError(t *testing.T) {
-	h, err := NewHTTP("http://example.test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.client.Transport = responseTransport{}
-	if err := h.Observe(context.Background(), Event{}); err == nil {
-		t.Fatal("expected close error")
+	for _, status := range []int{200, 201, 204, 299} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			h, err := NewHTTP("http://example.test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport := &responseTransport{status: status}
+			h.client.Transport = transport
+			if err := h.Observe(context.Background(), Event{}); err != nil {
+				t.Fatal(err)
+			}
+			if transport.calls != 1 || transport.closes != 1 {
+				t.Fatalf("calls=%d closes=%d", transport.calls, transport.closes)
+			}
+		})
 	}
 }
 
@@ -305,6 +318,31 @@ type failingTransport struct {
 	err   error
 }
 
+type cancelTransport struct{ started chan struct{} }
+
+func (c cancelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	close(c.started)
+	<-req.Context().Done()
+	return nil, req.Context().Err()
+}
+
+func TestHTTPCancelDuringAttempt(t *testing.T) {
+	receiver, err := NewHTTP("http://example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	receiver.client.Transport = cancelTransport{started: started}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- receiver.Observe(ctx, Event{}) }()
+	<-started
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation: %v", err)
+	}
+}
+
 func (f *failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	f.calls++
 	return nil, f.err
@@ -314,11 +352,25 @@ func TestHTTPTransportErrorIsSafe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	transport := &failingTransport{err: errors.New("sensitive userinfo and query")}
+	sentinel := errors.New("sensitive userinfo and query")
+	transport := &failingTransport{err: sentinel}
 	receiver.client.Transport = transport
 	err = receiver.Observe(context.Background(), Event{})
 	if err == nil || strings.Contains(err.Error(), "sensitive") || strings.Contains(err.Error(), "example.test") || transport.calls != 3 {
 		t.Fatalf("unsafe error or retries: %v, %d", err, transport.calls)
+	}
+	var urlErr *url.Error
+	if !errors.Is(err, sentinel) || !errors.As(err, &urlErr) {
+		t.Fatalf("lost transport chain: %v", err)
+	}
+	var output bytes.Buffer
+	p := NewPublisher(zerolog.New(&output), receiver)
+	p.Publish(context.Background(), Event{})
+	if err := p.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if log := output.String(); strings.Contains(log, "sensitive") || strings.Contains(log, "example.test") || !strings.Contains(log, "audit HTTP transport failure") {
+		t.Fatalf("unsafe publisher log: %s", log)
 	}
 	transport.err = syscall.ECONNREFUSED
 	if err := receiver.Observe(context.Background(), Event{}); !errors.Is(err, syscall.ECONNREFUSED) {
