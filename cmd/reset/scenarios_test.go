@@ -13,7 +13,7 @@ import (
 func buildGenerator(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "reset")
-	c := exec.Command("go", "build", "-o", bin, ".")
+	c := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".")
 	if out, err := c.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
@@ -131,7 +131,7 @@ func TestValues(t *testing.T) {
 	}
 	testModule(t, dir)
 	linter := filepath.Join(t.TempDir(), "linter")
-	build := exec.Command("go", "build", "-o", linter, "../linter")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", linter, "../linter")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build linter: %v\n%s", err, out)
 	}

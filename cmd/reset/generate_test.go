@@ -9,7 +9,7 @@ import (
 
 func TestGenerateReset(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "reset")
-	cmd := exec.Command("go", "build", "-o", binary, ".")
+	cmd := exec.Command("go", "build", "-buildvcs=false", "-o", binary, ".")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build generator: %v\n%s", err, output)
 	}
