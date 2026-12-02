@@ -161,7 +161,7 @@ func TestCompressionReuseAndErrors(t *testing.T) {
 		w.Header().Set("Content-Length", "999")
 		if r.URL.Path == "/panic" {
 			_, _ = w.Write([]byte("panic"))
-			panic("test")
+			http.NewServeMux().Handle("", http.NotFoundHandler())
 		}
 		_, _ = w.Write([]byte(r.URL.Path))
 	}))
