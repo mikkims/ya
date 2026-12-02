@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"path/filepath"
 	"testing"
 
@@ -10,6 +12,45 @@ import (
 	"github.com/mikkims/ya/internal/storage"
 	"github.com/rs/zerolog"
 )
+
+func TestPrintBuildInfo(t *testing.T) {
+	originalVersion, originalDate, originalCommit := buildVersion, buildDate, buildCommit
+	t.Cleanup(func() { buildVersion, buildDate, buildCommit = originalVersion, originalDate, originalCommit })
+
+	for _, tt := range []struct {
+		name, version, date, commit, want string
+	}{
+		{"empty", "", "", "", "Build version: N/A\nBuild date: N/A\nBuild commit: N/A\n"},
+		{"set", "1.2.3", "2026-12-02", "abc123", "Build version: 1.2.3\nBuild date: 2026-12-02\nBuild commit: abc123\n"},
+		{"empty version", "", "date", "commit", "Build version: N/A\nBuild date: date\nBuild commit: commit\n"},
+		{"empty date", "version", "", "commit", "Build version: version\nBuild date: N/A\nBuild commit: commit\n"},
+		{"empty commit", "version", "date", "", "Build version: version\nBuild date: date\nBuild commit: N/A\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			buildVersion, buildDate, buildCommit = tt.version, tt.date, tt.commit
+			var output bytes.Buffer
+			if err := printBuildInfo(&output); err != nil {
+				t.Fatal(err)
+			}
+			if got := output.String(); got != tt.want {
+				t.Errorf("printBuildInfo() = %q, want %q", got, tt.want)
+			}
+			if buildVersion != tt.version || buildDate != tt.date || buildCommit != tt.commit {
+				t.Error("printBuildInfo changed build metadata")
+			}
+		})
+	}
+}
+
+type errorWriter struct{}
+
+func (errorWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestPrintBuildInfoWriteError(t *testing.T) {
+	if err := printBuildInfo(errorWriter{}); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("printBuildInfo() error = %v, want %v", err, io.ErrClosedPipe)
+	}
+}
 
 func TestBuildStorageFallback(t *testing.T) {
 	tests := []struct {
