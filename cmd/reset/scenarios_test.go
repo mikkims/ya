@@ -98,6 +98,56 @@ func testModule(t *testing.T, dir string) {
 	}
 }
 
+func TestCyclesAndPanicRestore(t *testing.T) {
+	bin := buildGenerator(t)
+	dir := t.TempDir()
+	put(t, dir, "go.mod", "module example.test/m\n\ngo 1.26.6\n")
+	put(t, dir, "p.go", `package p
+// generate:reset
+type Node struct { Value int; Next *Node; Other *Node; Child *Child }
+type Child struct{}
+func (*Child) Reset() { panic("test") }
+`)
+	put(t, dir, "p_test.go", `package p
+import "testing"
+func TestCycles(t *testing.T) {
+ a := &Node{Value: 1}; a.Next = a; a.Reset()
+ if a.Next != a || a.Value != 0 { t.Fatal("self cycle") }
+ b := &Node{Value: 2}; a.Value = 1; a.Next = b; b.Next = a; a.Other = b
+ a.Reset(); if a.Next != b || b.Next != a || a.Other != b || a.Value != 0 || b.Value != 0 { t.Fatal("cycle or shared pointer") }
+ child := &Child{}; a.Child = child
+ func() { defer func() { if recover() == nil { t.Fatal("missing panic") } }(); a.Reset() }()
+ if a.Child != child || a.Next != b || b.Next != a { t.Fatal("pointers not restored") }
+}
+
+`)
+	if out, err := invoke(t, dir, bin); err != nil {
+		t.Fatalf("generate: %v\n%s", err, out)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "test", "./...")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fixture: %v, context: %v\n%s", err, ctx.Err(), out)
+	}
+}
+
+func TestCLIReportsError(t *testing.T) {
+	bin := buildGenerator(t)
+	dir := t.TempDir()
+	put(t, dir, "go.mod", "module example.test/m\n\ngo 1.26.6\n")
+	put(t, dir, "p.go", "package p\n// generate:reset\ntype T int\n")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil || err == nil || !strings.Contains(string(out), "non-struct") {
+		t.Fatalf("expected nonzero exit with diagnostic: %v, context: %v\n%s", err, ctx.Err(), out)
+	}
+}
+
 func TestNestedAndCrossPackage(t *testing.T) {
 	bin := buildGenerator(t)
 	dir := t.TempDir()
@@ -209,6 +259,8 @@ var nil = 1
 var clear = 2
 // generate:reset
 type T struct { M map[string]int; I interface{}; P *int }
+// generate:reset
+type Node struct { Next *Node }
 `)
 	if out, err := invoke(t, dir, bin); err != nil {
 		t.Fatalf("generate: %v\n%s", err, out)

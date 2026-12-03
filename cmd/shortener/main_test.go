@@ -52,6 +52,18 @@ func TestPrintBuildInfoWriteError(t *testing.T) {
 	}
 }
 
+func TestReportBuildInfoWriteError(t *testing.T) {
+	var diagnostics bytes.Buffer
+	reportBuildInfo(errorWriter{}, &diagnostics)
+	if got, want := diagnostics.String(), "print build info: io: read/write on closed pipe\n"; got != want {
+		t.Fatalf("diagnostic = %q, want %q", got, want)
+	}
+}
+
+func TestReportBuildInfoBothWritersFail(t *testing.T) {
+	reportBuildInfo(errorWriter{}, errorWriter{})
+}
+
 func TestBuildStorageFallback(t *testing.T) {
 	tests := []struct {
 		name     string

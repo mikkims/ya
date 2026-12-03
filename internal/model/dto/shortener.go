@@ -1,6 +1,7 @@
 package dto
 
 // ShortenRequest содержит исходный URL запроса.
+// generate:reset
 type ShortenRequest struct {
 	// URL исходный URL.
 	URL string `json:"url"`

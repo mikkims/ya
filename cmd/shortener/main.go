@@ -47,10 +47,14 @@ func printBuildInfo(w io.Writer) error {
 	return nil
 }
 
-func main() {
-	if err := printBuildInfo(os.Stdout); err != nil {
-		return
+func reportBuildInfo(out, diagnostics io.Writer) {
+	if err := printBuildInfo(out); err != nil {
+		_, _ = fmt.Fprintf(diagnostics, "print build info: %v\n", err)
 	}
+}
+
+func main() {
+	reportBuildInfo(os.Stdout, os.Stderr)
 	cfg := config.Load()
 	appLogger := zerolog.New(os.Stdout).With().Timestamp().Logger()
 	key, err := jwtKey(cfg.JWTSecret)

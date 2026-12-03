@@ -77,7 +77,10 @@ func (r *renderer) emit(expr string, typ types.Type) error {
 		fmt.Fprintf(&r.body, "if %s {\n", r.notNil(expr))
 		elem := types.Unalias(u.Elem())
 		if _, ok := elem.Underlying().(*types.Struct); ok && hasReset(typ, r.pkg) {
-			fmt.Fprintf(&r.body, "(%s).Reset()\n", expr)
+			saved := r.fresh("_resetPointer")
+			fmt.Fprintf(&r.body, "func() {\n%s := %s\n", saved, expr)
+			r.zero(expr)
+			fmt.Fprintf(&r.body, "defer func() { %s = %s }()\n%s.Reset()\n}()\n", expr, saved, saved)
 		} else if err := r.emit("*("+expr+")", u.Elem()); err != nil {
 			return err
 		}
