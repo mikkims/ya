@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -26,7 +27,34 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+var buildVersion string
+var buildDate string
+var buildCommit string
+
+func printBuildInfo(w io.Writer) error {
+	for _, field := range []struct{ name, value string }{
+		{"Build version", buildVersion},
+		{"Build date", buildDate},
+		{"Build commit", buildCommit},
+	} {
+		if field.value == "" {
+			field.value = "N/A"
+		}
+		if _, err := fmt.Fprintf(w, "%s: %s\n", field.name, field.value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func reportBuildInfo(out, diagnostics io.Writer) {
+	if err := printBuildInfo(out); err != nil {
+		_, _ = fmt.Fprintf(diagnostics, "print build info: %v\n", err)
+	}
+}
+
 func main() {
+	reportBuildInfo(os.Stdout, os.Stderr)
 	cfg := config.Load()
 	appLogger := zerolog.New(os.Stdout).With().Timestamp().Logger()
 	key, err := jwtKey(cfg.JWTSecret)
@@ -87,9 +115,21 @@ func main() {
 		Addr:    cfg.ServerAddress,
 		Handler: trackedRouter,
 	}
+	if cfg.EnableHTTPS {
+		server.TLSConfig, err = newTLSConfig(cfg.ServerAddress)
+		if err != nil {
+			appLogger.Error().Err(err).Msg("failed to initialize HTTPS")
+			return
+		}
+	}
 	group, groupContext := errgroup.WithContext(appContext)
 	group.Go(func() error {
-		err := server.ListenAndServe()
+		var err error
+		if cfg.EnableHTTPS {
+			err = server.ListenAndServeTLS("", "")
+		} else {
+			err = server.ListenAndServe()
+		}
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}

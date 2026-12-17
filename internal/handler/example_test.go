@@ -40,24 +40,22 @@ func exampleRequest(router http.Handler, method, path, body string, cookie *http
 	router.ServeHTTP(rec, req)
 	return rec
 }
-func exampleCookie() *http.Cookie {
+func exampleCookie() (*http.Cookie, error) {
 	token, err := auth.NewToken([]byte("0123456789abcdef0123456789abcdef"), "example-user")
 	if err != nil {
-		panic(err)
+		return nil, err
 	}
-	return &http.Cookie{Name: "user_id", Value: token}
+	return &http.Cookie{Name: "user_id", Value: token}, nil
 }
-func exampleID(short string) string {
+func exampleID(short string) (string, error) {
 	u, err := url.Parse(short)
 	if err != nil {
-		panic(err)
+		return "", err
 	}
-	return strings.TrimPrefix(u.Path, "/")
+	return strings.TrimPrefix(u.Path, "/"), nil
 }
-func exampleDecode(rec *httptest.ResponseRecorder, value any) {
-	if err := json.Unmarshal(rec.Body.Bytes(), value); err != nil {
-		panic(err)
-	}
+func exampleDecode(rec *httptest.ResponseRecorder, value any) error {
+	return json.Unmarshal(rec.Body.Bytes(), value)
 }
 
 func ExampleNewRouter_shortenText() {
@@ -73,8 +71,14 @@ func ExampleNewRouter_shortenJSON() {
 	first := exampleRequest(router, http.MethodPost, "/api/shorten", `{"url":"https://example.com/page"}`, nil)
 	second := exampleRequest(router, http.MethodPost, "/api/shorten", `{"url":"https://example.com/page"}`, nil)
 	var a, b dto.ShortenResponse
-	exampleDecode(first, &a)
-	exampleDecode(second, &b)
+	if err := exampleDecode(first, &a); err != nil {
+		fmt.Println(err)
+		return
+	}
+	if err := exampleDecode(second, &b); err != nil {
+		fmt.Println(err)
+		return
+	}
 	fmt.Println(first.Code, second.Code, a.Result == b.Result && strings.HasPrefix(a.Result, "http://short.test/"))
 	// Output: 201 409 true
 }
@@ -82,7 +86,8 @@ func ExampleNewRouter_follow() {
 	router, memory, _, restore := exampleRouter()
 	defer restore()
 	if err := memory.Save(context.Background(), "known", "https://example.com/page"); err != nil {
-		panic(err)
+		fmt.Println(err)
+		return
 	}
 	rec := exampleRequest(router, http.MethodGet, "/known", "", nil)
 	fmt.Println(rec.Code, rec.Header().Get("Location"))
@@ -93,13 +98,22 @@ func ExampleNewRouter_shortenBatch() {
 	defer restore()
 	rec := exampleRequest(router, http.MethodPost, "/api/shorten/batch", `[{"correlation_id":"one","original_url":"https://example.com/one"},{"correlation_id":"two","original_url":"https://example.com/two"}]`, nil)
 	var items []dto.BatchShortenResponse
-	exampleDecode(rec, &items)
+	if err := exampleDecode(rec, &items); err != nil {
+		fmt.Println(err)
+		return
+	}
 	valid := len(items) == 2 && items[0].CorrelationID == "one" && items[1].CorrelationID == "two" && strings.HasPrefix(items[0].ShortURL, "http://short.test/") && strings.HasPrefix(items[1].ShortURL, "http://short.test/")
 	if valid {
 		for i, original := range []string{"https://example.com/one", "https://example.com/two"} {
-			got, found, err := memory.Get(context.Background(), exampleID(items[i].ShortURL))
+			id, err := exampleID(items[i].ShortURL)
 			if err != nil {
-				panic(err)
+				fmt.Println(err)
+				return
+			}
+			got, found, err := memory.Get(context.Background(), id)
+			if err != nil {
+				fmt.Println(err)
+				return
 			}
 			valid = valid && found && got == original
 		}
@@ -110,23 +124,39 @@ func ExampleNewRouter_shortenBatch() {
 func ExampleNewRouter_userURLs() {
 	router, _, _, restore := exampleRouter()
 	defer restore()
-	cookie := exampleCookie()
+	cookie, err := exampleCookie()
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
 	created := exampleRequest(router, http.MethodPost, "/", "https://example.com/page", cookie)
 	rec := exampleRequest(router, http.MethodGet, "/api/user/urls", "", cookie)
 	var items []dto.UserURL
-	exampleDecode(rec, &items)
+	if err := exampleDecode(rec, &items); err != nil {
+		fmt.Println(err)
+		return
+	}
 	fmt.Println(created.Code, rec.Code, len(items) == 1 && items[0].OriginalURL == "https://example.com/page" && items[0].ShortURL == created.Body.String())
 	// Output: 201 200 true
 }
 func ExampleNewRouter_deleteUserURLs() {
 	router, _, shortener, restore := exampleRouter()
 	defer restore()
-	cookie := exampleCookie()
+	cookie, err := exampleCookie()
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
 	created := exampleRequest(router, http.MethodPost, "/", "https://example.com/page", cookie)
-	id := exampleID(created.Body.String())
+	id, err := exampleID(created.Body.String())
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
 	payload, err := json.Marshal([]string{id})
 	if err != nil {
-		panic(err)
+		fmt.Println(err)
+		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -135,7 +165,8 @@ func ExampleNewRouter_deleteUserURLs() {
 	rec := exampleRequest(router, http.MethodDelete, "/api/user/urls", string(payload), cookie)
 	cancel()
 	if err := <-done; err != nil {
-		panic(err)
+		fmt.Println(err)
+		return
 	}
 	follow := exampleRequest(router, http.MethodGet, "/"+id, "", cookie)
 	fmt.Println(rec.Code, follow.Code)

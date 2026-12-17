@@ -7,6 +7,31 @@ import (
 	"time"
 )
 
+func TestHTTPSPriority(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+		env  string
+		want bool
+	}{
+		{"default", nil, "", false}, {"flag", []string{"-s"}, "", true},
+		{"flag false", []string{"-s=false"}, "", false}, {"env true", nil, "true", true},
+		{"env false", []string{"-s"}, "false", false}, {"env overrides false", []string{"-s=false"}, "true", true},
+		{"empty", []string{"-s"}, "", true}, {"invalid", []string{"-s"}, "invalid", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			oldFlags, oldArgs := flag.CommandLine, os.Args
+			defer func() { flag.CommandLine, os.Args = oldFlags, oldArgs }()
+			flag.CommandLine = flag.NewFlagSet("test", flag.ContinueOnError)
+			os.Args = append([]string{"shortener"}, tt.args...)
+			t.Setenv("ENABLE_HTTPS", tt.env)
+			if got := Load().EnableHTTPS; got != tt.want {
+				t.Fatalf("EnableHTTPS = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestFileStoragePathPriority(t *testing.T) {
 	tests := []struct {
 		name     string

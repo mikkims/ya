@@ -36,6 +36,8 @@ type Config struct {
 	DeleteBufferSize int
 	// DeleteFlushInterval интервал сброса очереди удаления.
 	DeleteFlushInterval time.Duration
+	// EnableHTTPS включает HTTPS с временным самоподписанным сертификатом.
+	EnableHTTPS bool
 }
 
 // Load разбирает флаги и применяет значения окружения с приоритетом над флагами.
@@ -47,6 +49,7 @@ func Load() *Config {
 	flag.StringVar(&cfg.AuditURL, "audit-url", "", "audit HTTP receiver")
 
 	flag.StringVar(&cfg.ServerAddress, "a", "localhost:8080", "address and port to run server")
+	flag.BoolVar(&cfg.EnableHTTPS, "s", false, "enable HTTPS")
 	flag.StringVar(&cfg.BaseURL, "b", "http://localhost:8080", "base address of the shortened URL")
 	flag.StringVar(&cfg.FileStoragePath, "f", DefaultFileStoragePath, "path to the URL storage file")
 	flag.StringVar(&cfg.DatabaseDSN, "d", "", "PostgreSQL connection string")
@@ -58,6 +61,9 @@ func Load() *Config {
 	cfg.JWTSecret = os.Getenv("JWT_SECRET")
 
 	cfg.ServerAddress = getEnv("SERVER_ADDRESS", cfg.ServerAddress)
+	if enabled, err := strconv.ParseBool(os.Getenv("ENABLE_HTTPS")); err == nil {
+		cfg.EnableHTTPS = enabled
+	}
 	cfg.BaseURL = getEnv("BASE_URL", cfg.BaseURL)
 	cfg.FileStoragePath = getEnv("FILE_STORAGE_PATH", cfg.FileStoragePath)
 	cfg.DatabaseDSN = getEnv("DATABASE_DSN", cfg.DatabaseDSN)
