@@ -55,8 +55,12 @@ func reportBuildInfo(out, diagnostics io.Writer) {
 
 func main() {
 	reportBuildInfo(os.Stdout, os.Stderr)
-	cfg := config.Load()
+	cfg, err := config.Load()
 	appLogger := zerolog.New(os.Stdout).With().Timestamp().Logger()
+	if err != nil {
+		appLogger.Error().Err(err).Msg("failed to load configuration")
+		return
+	}
 	key, err := jwtKey(cfg.JWTSecret)
 	if err != nil {
 		appLogger.Error().Err(err).Msg("invalid JWT configuration")
