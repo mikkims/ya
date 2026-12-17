@@ -115,9 +115,21 @@ func main() {
 		Addr:    cfg.ServerAddress,
 		Handler: trackedRouter,
 	}
+	if cfg.EnableHTTPS {
+		server.TLSConfig, err = newTLSConfig(cfg.ServerAddress)
+		if err != nil {
+			appLogger.Error().Err(err).Msg("failed to initialize HTTPS")
+			return
+		}
+	}
 	group, groupContext := errgroup.WithContext(appContext)
 	group.Go(func() error {
-		err := server.ListenAndServe()
+		var err error
+		if cfg.EnableHTTPS {
+			err = server.ListenAndServeTLS("", "")
+		} else {
+			err = server.ListenAndServe()
+		}
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
