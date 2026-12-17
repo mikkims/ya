@@ -1,6 +1,8 @@
 package config
 
 import (
+	"encoding/json"
+	"errors"
 	"flag"
 	"os"
 	"strconv"
@@ -36,35 +38,95 @@ type Config struct {
 	DeleteBufferSize int
 	// DeleteFlushInterval интервал сброса очереди удаления.
 	DeleteFlushInterval time.Duration
+	// EnableHTTPS включает HTTPS с временным самоподписанным сертификатом.
+	EnableHTTPS bool
 }
 
-// Load разбирает флаги и применяет значения окружения с приоритетом над флагами.
-// Пустые значения окружения и некорректные или неположительные числовые параметры
-// не заменяют значения флагов. Функция использует глобальный набор flag.CommandLine.
-func Load() *Config {
-	cfg := &Config{}
-	flag.StringVar(&cfg.AuditFile, "audit-file", "", "audit log file")
-	flag.StringVar(&cfg.AuditURL, "audit-url", "", "audit HTTP receiver")
-
-	flag.StringVar(&cfg.ServerAddress, "a", "localhost:8080", "address and port to run server")
-	flag.StringVar(&cfg.BaseURL, "b", "http://localhost:8080", "base address of the shortened URL")
-	flag.StringVar(&cfg.FileStoragePath, "f", DefaultFileStoragePath, "path to the URL storage file")
-	flag.StringVar(&cfg.DatabaseDSN, "d", "", "PostgreSQL connection string")
-	flag.IntVar(&cfg.DeleteBufferSize, "delete-buffer-size", DefaultDeleteBufferSize, "maximum number of URLs in a deletion batch")
-	flag.DurationVar(&cfg.DeleteFlushInterval, "delete-flush-interval", DefaultDeleteFlushInterval, "maximum delay before flushing URL deletions")
+// Load загружает настройки файла, флагов и окружения в порядке возрастания приоритета.
+func Load() (*Config, error) {
+	defaults := Config{ServerAddress: "localhost:8080", BaseURL: "http://localhost:8080", FileStoragePath: DefaultFileStoragePath, DeleteBufferSize: DefaultDeleteBufferSize, DeleteFlushInterval: DefaultDeleteFlushInterval}
+	flags := defaults
+	var path string
+	flag.StringVar(&path, "c", "", "configuration file")
+	flag.StringVar(&path, "config", "", "configuration file")
+	flag.StringVar(&flags.AuditFile, "audit-file", "", "audit log file")
+	flag.StringVar(&flags.AuditURL, "audit-url", "", "audit HTTP receiver")
+	flag.StringVar(&flags.ServerAddress, "a", defaults.ServerAddress, "address and port to run server")
+	flag.BoolVar(&flags.EnableHTTPS, "s", false, "enable HTTPS")
+	flag.StringVar(&flags.BaseURL, "b", defaults.BaseURL, "base address of the shortened URL")
+	flag.StringVar(&flags.FileStoragePath, "f", defaults.FileStoragePath, "path to the URL storage file")
+	flag.StringVar(&flags.DatabaseDSN, "d", "", "PostgreSQL connection string")
+	flag.IntVar(&flags.DeleteBufferSize, "delete-buffer-size", defaults.DeleteBufferSize, "maximum number of URLs in a deletion batch")
+	flag.DurationVar(&flags.DeleteFlushInterval, "delete-flush-interval", defaults.DeleteFlushInterval, "maximum delay before flushing URL deletions")
 	flag.Parse()
+	cfg := defaults
+	path = getEnv("CONFIG", path)
+	if path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, errors.New("read configuration file failed")
+		}
+		var file struct {
+			ServerAddress       string `json:"server_address"`
+			BaseURL             string `json:"base_url"`
+			FileStoragePath     string `json:"file_storage_path"`
+			DatabaseDSN         string `json:"database_dsn"`
+			EnableHTTPS         bool   `json:"enable_https"`
+			AuditFile           string `json:"audit_file"`
+			AuditURL            string `json:"audit_url"`
+			JWTSecret           string `json:"jwt_secret"`
+			DeleteBufferSize    int    `json:"delete_buffer_size"`
+			DeleteFlushInterval string `json:"delete_flush_interval"`
+		}
+		file.ServerAddress, file.BaseURL = cfg.ServerAddress, cfg.BaseURL
+		file.FileStoragePath, file.DeleteBufferSize = cfg.FileStoragePath, cfg.DeleteBufferSize
+		file.DeleteFlushInterval = cfg.DeleteFlushInterval.String()
+		// Unmarshal проверяет единственность документа; null не является объектом.
+		var root json.RawMessage
+		if json.Unmarshal(data, &root) != nil || len(root) == 0 || root[0] != '{' || json.Unmarshal(root, &file) != nil {
+			return nil, errors.New("invalid configuration file")
+		}
+		interval, err := time.ParseDuration(file.DeleteFlushInterval)
+		if err != nil || interval <= 0 || file.DeleteBufferSize <= 0 {
+			return nil, errors.New("invalid deletion settings in configuration file")
+		}
+		cfg = Config{ServerAddress: file.ServerAddress, BaseURL: file.BaseURL, FileStoragePath: file.FileStoragePath, DatabaseDSN: file.DatabaseDSN, EnableHTTPS: file.EnableHTTPS, AuditFile: file.AuditFile, AuditURL: file.AuditURL, JWTSecret: file.JWTSecret, DeleteBufferSize: file.DeleteBufferSize, DeleteFlushInterval: interval}
+	}
+	flag.CommandLine.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "a":
+			cfg.ServerAddress = flags.ServerAddress
+		case "b":
+			cfg.BaseURL = flags.BaseURL
+		case "f":
+			cfg.FileStoragePath = flags.FileStoragePath
+		case "d":
+			cfg.DatabaseDSN = flags.DatabaseDSN
+		case "s":
+			cfg.EnableHTTPS = flags.EnableHTTPS
+		case "audit-file":
+			cfg.AuditFile = flags.AuditFile
+		case "audit-url":
+			cfg.AuditURL = flags.AuditURL
+		case "delete-buffer-size":
+			cfg.DeleteBufferSize = flags.DeleteBufferSize
+		case "delete-flush-interval":
+			cfg.DeleteFlushInterval = flags.DeleteFlushInterval
+		}
+	})
 	cfg.AuditFile = getEnv("AUDIT_FILE", cfg.AuditFile)
 	cfg.AuditURL = getEnv("AUDIT_URL", cfg.AuditURL)
-	cfg.JWTSecret = os.Getenv("JWT_SECRET")
-
+	cfg.JWTSecret = getEnv("JWT_SECRET", cfg.JWTSecret)
 	cfg.ServerAddress = getEnv("SERVER_ADDRESS", cfg.ServerAddress)
+	if enabled, err := strconv.ParseBool(os.Getenv("ENABLE_HTTPS")); err == nil {
+		cfg.EnableHTTPS = enabled
+	}
 	cfg.BaseURL = getEnv("BASE_URL", cfg.BaseURL)
 	cfg.FileStoragePath = getEnv("FILE_STORAGE_PATH", cfg.FileStoragePath)
 	cfg.DatabaseDSN = getEnv("DATABASE_DSN", cfg.DatabaseDSN)
 	cfg.DeleteBufferSize = getEnvInt("DELETE_BUFFER_SIZE", cfg.DeleteBufferSize)
 	cfg.DeleteFlushInterval = getEnvDuration("DELETE_FLUSH_INTERVAL", cfg.DeleteFlushInterval)
-
-	return cfg
+	return &cfg, nil
 }
 
 func getEnvInt(key string, fallback int) int {
