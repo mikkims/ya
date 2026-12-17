@@ -3,12 +3,14 @@ package service
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/mikkims/ya/internal/storage"
+	"github.com/rs/zerolog"
 )
 
 type deleteStorageStub struct {
@@ -16,6 +18,52 @@ type deleteStorageStub struct {
 	mu      sync.Mutex
 	batches [][]string
 	flushed chan struct{}
+}
+
+type failingDeleteStorage struct {
+	storageStub
+	err error
+}
+
+func (s *failingDeleteStorage) Delete(context.Context, []string, string) error { return s.err }
+
+func TestCloseDeleteInputReportsFlushError(t *testing.T) {
+	want := errors.New("storage failure")
+	s := NewShortener(&failingDeleteStorage{err: want}, DeleteOptions{BufferSize: 10, FlushInterval: time.Hour})
+	if err := s.Delete(context.Background(), []string{"id"}, "user"); err != nil {
+		t.Fatal(err)
+	}
+	s.CloseDeleteInput()
+	if err := s.RunDeleteWorker(context.Background()); !errors.Is(err, want) {
+		t.Fatalf("flush error = %v", err)
+	}
+}
+
+func TestCloseDeleteInputPersistsFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "urls.json")
+	store, err := storage.NewFile(path, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := store.SaveBatch(ctx, []storage.URL{{ID: "id", OriginalURL: "https://example.test", UserID: "user"}}); err != nil {
+		t.Fatal(err)
+	}
+	s := NewShortener(store, DeleteOptions{BufferSize: 10, FlushInterval: time.Hour})
+	if err := s.Delete(ctx, []string{"id"}, "user"); err != nil {
+		t.Fatal(err)
+	}
+	s.CloseDeleteInput()
+	if err := s.RunDeleteWorker(ctx); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := storage.NewFile(path, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := restored.Get(ctx, "id"); !errors.Is(err, storage.ErrURLDeleted) {
+		t.Fatalf("ошибка чтения удалённого URL: %v", err)
+	}
 }
 
 func (s *deleteStorageStub) Delete(_ context.Context, ids []string, _ string) error {
@@ -78,6 +126,48 @@ func TestDeleteWorkerFlushesOnShutdown(t *testing.T) {
 	defer store.mu.Unlock()
 	if len(store.batches) != 1 || !slices.Equal(store.batches[0], []string{"one"}) {
 		t.Fatalf("batches = %v, want [[one]]", store.batches)
+	}
+}
+
+func TestCloseDeleteInputDrainsConcurrentSenders(t *testing.T) {
+	store := &deleteStorageStub{flushed: make(chan struct{}, 100)}
+	s := NewShortener(store, DeleteOptions{BufferSize: 10, FlushInterval: time.Hour})
+	done := make(chan error, 1)
+	go func() { done <- s.RunDeleteWorker(context.Background()) }()
+	var senders sync.WaitGroup
+	var mu sync.Mutex
+	if err := s.Delete(context.Background(), []string{"first"}, "user"); err != nil {
+		t.Fatal(err)
+	}
+	accepted := 1
+	for range 100 {
+		senders.Add(1)
+		go func() {
+			defer senders.Done()
+			if err := s.Delete(context.Background(), []string{"id"}, "user"); err == nil {
+				mu.Lock()
+				accepted++
+				mu.Unlock()
+			} else if !errors.Is(err, ErrDeleteWorkerStopped) {
+				t.Errorf("Delete: %v", err)
+			}
+		}()
+	}
+	s.CloseDeleteInput()
+	s.CloseDeleteInput()
+	senders.Wait()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, batch := range store.batches {
+		count += len(batch)
+	}
+	if count != accepted {
+		t.Fatalf("сохранено %d из %d принятых", count, accepted)
+	}
+	if err := s.Delete(context.Background(), []string{"late"}, "user"); !errors.Is(err, ErrDeleteWorkerStopped) {
+		t.Fatalf("late Delete: %v", err)
 	}
 }
 
@@ -251,5 +341,67 @@ func TestShortenerRetriesShortIDConflict(t *testing.T) {
 	id, err := shortener.Save(context.Background(), "https://example.com")
 	if err != nil || id != "new-id" {
 		t.Fatalf("Save() = %q, %v; want new-id, nil", id, err)
+	}
+}
+
+type blockingDeleteStorage struct {
+	storageStub
+	started chan struct{}
+	release chan struct{}
+	mu      sync.Mutex
+	ids     []string
+}
+
+func (s *blockingDeleteStorage) Delete(ctx context.Context, ids []string, _ string) error {
+	s.mu.Lock()
+	first := len(s.ids) == 0
+	s.ids = append(s.ids, ids...)
+	s.mu.Unlock()
+	if first {
+		close(s.started)
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func TestCloseDeleteInputWaitsForInFlightAndRemaining(t *testing.T) {
+	store := &blockingDeleteStorage{started: make(chan struct{}), release: make(chan struct{})}
+	s := NewShortener(store, DeleteOptions{BufferSize: 1, FlushInterval: time.Hour})
+	worker := make(chan error, 1)
+	go func() { worker <- s.RunDeleteWorker(context.Background()) }()
+	if err := s.Delete(context.Background(), []string{"first"}, "user"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-store.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("flush did not start")
+	}
+	if err := s.Delete(context.Background(), []string{"second"}, "user"); err != nil {
+		t.Fatal(err)
+	}
+	s.CloseDeleteInput()
+	select {
+	case err := <-worker:
+		t.Fatalf("worker returned before flush: %v", err)
+	default:
+	}
+	close(store.release)
+	select {
+	case err := <-worker:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not finish")
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if !slices.Equal(store.ids, []string{"first", "second"}) {
+		t.Fatalf("saved ids = %v", store.ids)
 	}
 }

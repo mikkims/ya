@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -26,9 +27,40 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+var buildVersion string
+var buildDate string
+var buildCommit string
+
+func printBuildInfo(w io.Writer) error {
+	for _, field := range []struct{ name, value string }{
+		{"Build version", buildVersion},
+		{"Build date", buildDate},
+		{"Build commit", buildCommit},
+	} {
+		if field.value == "" {
+			field.value = "N/A"
+		}
+		if _, err := fmt.Fprintf(w, "%s: %s\n", field.name, field.value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func reportBuildInfo(out, diagnostics io.Writer) {
+	if err := printBuildInfo(out); err != nil {
+		_, _ = fmt.Fprintf(diagnostics, "print build info: %v\n", err)
+	}
+}
+
 func main() {
-	cfg := config.Load()
+	reportBuildInfo(os.Stdout, os.Stderr)
+	cfg, err := config.Load()
 	appLogger := zerolog.New(os.Stdout).With().Timestamp().Logger()
+	if err != nil {
+		appLogger.Error().Err(err).Msg("failed to load configuration")
+		return
+	}
 	key, err := jwtKey(cfg.JWTSecret)
 	if err != nil {
 		appLogger.Error().Err(err).Msg("invalid JWT configuration")
@@ -42,10 +74,9 @@ func main() {
 		appLogger.Error().Msg("failed to initialize audit")
 		return
 	}
+	var database *sql.DB
 	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := publisher.Close(ctx); err != nil {
+		if err := publisher.Close(context.Background()); err != nil {
 			appLogger.Error().Err(err).Msg("audit shutdown incomplete")
 		}
 		if auditFile != nil {
@@ -53,28 +84,26 @@ func main() {
 				appLogger.Error().Msg("failed to close audit file")
 			}
 		}
+		if database != nil {
+			if err := database.Close(); err != nil {
+				appLogger.Error().Err(err).Msg("failed to close database")
+			}
+		}
 	}()
-	appContext, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	appContext, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
 	defer stop()
 	startupContext, cancelStartup := context.WithTimeout(appContext, 10*time.Second)
 	defer cancelStartup()
-	urlStorage, database, err := buildStorage(startupContext, cfg, appLogger)
+	urlStorage, db, err := buildStorage(startupContext, cfg, appLogger)
 	if err != nil {
 		appLogger.Error().Err(err).Msg("failed to initialize storage")
 		return
 	}
+	database = db
 	shortenerService := service.NewShortener(urlStorage, service.DeleteOptions{
 		BufferSize:    cfg.DeleteBufferSize,
 		FlushInterval: cfg.DeleteFlushInterval,
 	})
-	if database != nil {
-		defer func() {
-			if err := database.Close(); err != nil {
-				appLogger.Error().Err(err).Msg("failed to close database")
-			}
-		}()
-	}
-
 	var pinger handler.Pinger
 	if database != nil {
 		pinger = database
@@ -82,31 +111,51 @@ func main() {
 	router := handler.NewRouterWithAudit(key, cfg.BaseURL, shortenerService, pinger, publisher)
 	compressedRouter := appgzip.MiddlewareGzip(appLogger)(router)
 
-	trackedRouter, waitRequests := trackRequests(logger.Middleware(appLogger)(compressedRouter))
 	server := &http.Server{
 		Addr:    cfg.ServerAddress,
-		Handler: trackedRouter,
+		Handler: logger.Middleware(appLogger)(compressedRouter),
 	}
-	group, groupContext := errgroup.WithContext(appContext)
+	if cfg.EnableHTTPS {
+		server.TLSConfig, err = newTLSConfig(cfg.ServerAddress)
+		if err != nil {
+			appLogger.Error().Err(err).Msg("failed to initialize HTTPS")
+			return
+		}
+	}
+	if err := runServer(appContext, server, shortenerService, cfg.EnableHTTPS); err != nil {
+		appLogger.Error().Err(err).Msg("server stopped with error")
+	}
+}
+
+func runServer(signalCtx context.Context, server *http.Server, shortener *service.Shortener, https bool) error {
+	serverDone := make(chan struct{})
+	workerDone := make(chan struct{})
+	var group errgroup.Group
 	group.Go(func() error {
-		err := server.ListenAndServe()
+		defer close(serverDone)
+		var err error
+		if https {
+			err = server.ListenAndServeTLS("", "")
+		} else {
+			err = server.ListenAndServe()
+		}
 		if errors.Is(err, http.ErrServerClosed) {
-			return nil
+			err = nil
 		}
 		return err
 	})
 	group.Go(func() error {
-		return shortenerService.RunDeleteWorker(groupContext)
+		defer close(workerDone)
+		return shortener.RunDeleteWorker(context.Background())
 	})
-	group.Go(func() error {
-		<-groupContext.Done()
-		shutdownContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return shutdownHTTP(shutdownContext, server, waitRequests)
-	})
-	if err := group.Wait(); err != nil {
-		appLogger.Error().Err(err).Msg("server stopped with error")
+	select {
+	case <-signalCtx.Done():
+	case <-serverDone:
+	case <-workerDone:
 	}
+	shutdownErr := server.Shutdown(context.Background())
+	shortener.CloseDeleteInput()
+	return errors.Join(group.Wait(), shutdownErr)
 }
 
 func jwtKey(secret string) ([]byte, error) {
