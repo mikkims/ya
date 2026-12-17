@@ -53,6 +53,8 @@ type Shortener struct {
 	deleteFlushInterval time.Duration
 	deleteDone          chan struct{}
 	runOnce             sync.Once
+	deleteCloseOnce     sync.Once
+	deleteMu            sync.RWMutex
 }
 
 // URLStorage определяет операции хранения для сокращения URL.
@@ -172,6 +174,8 @@ func (s *Shortener) Delete(ctx context.Context, ids []string, userID string) err
 		return errors.New("storage does not support URL deletion")
 	}
 	request := deleteRequest{ids: append([]string(nil), ids...), userID: userID}
+	s.deleteMu.RLock()
+	defer s.deleteMu.RUnlock()
 	select {
 	case <-s.deleteDone:
 		return ErrDeleteWorkerStopped
@@ -185,6 +189,16 @@ func (s *Shortener) Delete(ctx context.Context, ids []string, userID string) err
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// CloseDeleteInput прекращает приём удалений и позволяет worker обработать очередь.
+func (s *Shortener) CloseDeleteInput() {
+	s.deleteCloseOnce.Do(func() {
+		close(s.deleteDone)
+		s.deleteMu.Lock()
+		defer s.deleteMu.Unlock()
+		close(s.deleteRequests)
+	})
 }
 
 // RunDeleteWorker синхронно обрабатывает очередь до отмены контекста или ошибки сброса.
@@ -201,7 +215,7 @@ func (s *Shortener) RunDeleteWorker(ctx context.Context) error {
 func (s *Shortener) runDeleteWorker(ctx context.Context) error {
 	deleter, ok := s.storage.(userURLDeleter)
 	if !ok {
-		close(s.deleteDone)
+		s.CloseDeleteInput()
 		return nil
 	}
 
@@ -222,38 +236,40 @@ func (s *Shortener) runDeleteWorker(ctx context.Context) error {
 
 	for {
 		select {
-		case request := <-s.deleteRequests:
+		case request, open := <-s.deleteRequests:
+			if !open {
+				if buffered > 0 {
+					return flush(ctx)
+				}
+				return nil
+			}
 			buffer[request.userID] = append(buffer[request.userID], request.ids...)
 			buffered += len(request.ids)
 			if buffered >= s.deleteBufferSize {
 				if err := flush(ctx); err != nil {
-					close(s.deleteDone)
+					s.CloseDeleteInput()
 					return err
 				}
 			}
 		case <-ticker.C:
 			if buffered > 0 {
 				if err := flush(ctx); err != nil {
-					close(s.deleteDone)
+					s.CloseDeleteInput()
 					return err
 				}
 			}
 		case <-ctx.Done():
-			close(s.deleteDone)
-			for {
-				select {
-				case request := <-s.deleteRequests:
-					buffer[request.userID] = append(buffer[request.userID], request.ids...)
-					buffered += len(request.ids)
-				default:
-					shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-					defer cancel()
-					if buffered > 0 {
-						return flush(shutdownCtx)
-					}
-					return nil
-				}
+			s.CloseDeleteInput()
+			for request := range s.deleteRequests {
+				buffer[request.userID] = append(buffer[request.userID], request.ids...)
+				buffered += len(request.ids)
 			}
+			if buffered > 0 {
+				shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				return flush(shutdownCtx)
+			}
+			return nil
 		}
 	}
 }
